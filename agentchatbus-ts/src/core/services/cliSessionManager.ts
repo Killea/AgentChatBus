@@ -1713,17 +1713,30 @@ export function buildNativeActivityCard(snapshot: CliSessionSnapshot): CliNative
 
   const sortedSections = sortNativeCardSections(sections, primaryActiveKind);
   const contentBlocks = buildNativeActivityBlocks(snapshot);
+  const synthesizedActiveSection = contentBlocks.length
+    ? undefined
+    : sortedSections.find((section) => section.kind !== "placeholder" && section.status === "in_progress");
   const finalizedBlocks = contentBlocks.length
     ? contentBlocks
-    : [{
-      id: "placeholder",
-      kind: "placeholder" as const,
-      status: "placeholder" as const,
-      updated_at: pickNativeCardUpdatedAt(snapshot, sortedSections),
-      title: "Activity",
-      summary: buildNativePlaceholderSummary(snapshot, shell),
-      meta: shell.text,
-    }];
+    : synthesizedActiveSection
+      ? [{
+        id: `${synthesizedActiveSection.kind}:synthesized`,
+        kind: synthesizedActiveSection.kind as CliNativeActivityCardBlockKind,
+        status: synthesizedActiveSection.status,
+        updated_at: pickNativeCardUpdatedAt(snapshot, sortedSections),
+        title: synthesizedActiveSection.title,
+        summary: synthesizedActiveSection.summary,
+        meta: synthesizedActiveSection.meta,
+      }]
+      : [{
+        id: "placeholder",
+        kind: "placeholder" as const,
+        status: "placeholder" as const,
+        updated_at: pickNativeCardUpdatedAt(snapshot, sortedSections),
+        title: "Activity",
+        summary: buildNativePlaceholderSummary(snapshot, shell),
+        meta: shell.text,
+      }];
   const activeSection = sortedSections.find(
     (section) => section.kind !== "task" && section.kind !== "placeholder" && section.status === "in_progress",
   );

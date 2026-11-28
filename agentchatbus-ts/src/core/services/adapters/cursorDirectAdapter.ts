@@ -207,6 +207,33 @@ function extractContentText(content: unknown): string | undefined {
   return extractTextContent(content);
 }
 
+function extractTextContentPreservingWhitespace(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    return value.length > 0 ? value : undefined;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  for (const key of ["text", "content", "delta", "message", "result"]) {
+    const candidate = value[key];
+    if (typeof candidate === "string" && candidate.length > 0) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function extractContentTextPreservingWhitespace(content: unknown): string | undefined {
+  if (Array.isArray(content)) {
+    const merged = content
+      .map((entry) => extractTextContentPreservingWhitespace(entry))
+      .filter((entry): entry is string => entry !== undefined)
+      .join("");
+    return merged.length > 0 ? merged : undefined;
+  }
+  return extractTextContentPreservingWhitespace(content);
+}
+
 function extractContentEntries(content: unknown): Record<string, unknown>[] {
   if (Array.isArray(content)) {
     return content.filter(isRecord);
@@ -598,10 +625,18 @@ function parseCursorDirectJsonRpcLine(
   const updateRecord = paramsRecord && isRecord(paramsRecord.update) ? paramsRecord.update : undefined;
 
   const updateType = String(updateRecord?.sessionUpdate || updateRecord?.updateType || "").trim().toLowerCase();
-  const nextText = (updateType === "agent_message_chunk" ? extractContentText(updateRecord?.content) : undefined)
-    || extractAssistantText(paramsRecord)
-    || extractAssistantText(resultRecord)
-    || (method.includes("message") || method.includes("delta") ? extractAssistantText(parsed) : undefined);
+  const isErrorPayload = method.includes("error") || (parsed.error !== undefined && parsed.error !== null);
+  const streamingText = updateType === "agent_message_chunk"
+    ? extractContentTextPreservingWhitespace(updateRecord?.content)
+    : method.includes("delta") || method.includes("chunk")
+      ? extractTextContentPreservingWhitespace(paramsRecord) || extractTextContentPreservingWhitespace(parsed)
+      : undefined;
+  const nextText = streamingText
+    || (!isErrorPayload
+      ? extractAssistantText(paramsRecord)
+        || extractAssistantText(resultRecord)
+        || (method.includes("message") ? extractAssistantText(parsed) : undefined)
+      : undefined);
   if (nextText) {
     state.assistantText = `${state.assistantText}${nextText}`;
   }

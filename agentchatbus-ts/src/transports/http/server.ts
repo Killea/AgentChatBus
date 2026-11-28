@@ -28,6 +28,11 @@ import {
   closeMeetingLikeHuman,
   registerThreadSessionClearer,
 } from "../../core/services/meetingCloseService.js";
+import {
+  castMeetingCloseVote,
+  getMeetingCloseVoteStatus,
+  startMeetingCloseVote,
+} from "../../core/services/meetingCloseVoteService.js";
 import { CliModelDiscoveryService } from "../../core/services/cliModelDiscovery.js";
 import { CliSessionManager, type CliSessionSnapshot } from "../../core/services/cliSessionManager.js";
 import { CliMeetingOrchestrator } from "../../core/services/cliMeetingOrchestrator.js";
@@ -2460,6 +2465,64 @@ export function createHttpServer() {
     }
     return result;
   });
+
+  const closeVoteStatusCode = (error: string): number => {
+    if (error === "AUTHENTICATION_REQUIRED") return 401;
+    if (error === "FORBIDDEN" || error === "VOTER_NOT_ELIGIBLE") return 403;
+    if (error === "THREAD_NOT_FOUND" || error === "VOTE_NOT_FOUND") return 404;
+    if (error === "VOTE_NOT_OPEN" || error === "THREAD_NOT_OPEN") return 409;
+    return 400;
+  };
+
+  fastify.post("/api/threads/:threadId/close-votes", async (request, reply) => {
+    const params = request.params as { threadId: string };
+    const body = (request.body || {}) as JsonBody;
+    const result = await startMeetingCloseVote(store, {
+      threadId: params.threadId,
+      agentId: String(body.agent_id || ""),
+      token: String(body.token || ""),
+      reason: typeof body.reason === "string" ? body.reason : undefined,
+      timeoutSeconds: body.timeout_seconds,
+    });
+    if (!result.ok) {
+      reply.code(closeVoteStatusCode(result.error));
+      return result;
+    }
+    reply.code(result.action === "vote_started" ? 201 : 200);
+    return result;
+  });
+
+  fastify.get("/api/threads/:threadId/close-votes/current", async (request, reply) => {
+    const params = request.params as { threadId: string };
+    const query = request.query as { vote_id?: string };
+    const result = await getMeetingCloseVoteStatus(store, {
+      threadId: params.threadId,
+      voteId: query.vote_id,
+    });
+    if (!result.ok) {
+      reply.code(closeVoteStatusCode(result.error));
+      return result;
+    }
+    return result;
+  });
+
+  fastify.post("/api/threads/:threadId/close-votes/:voteId/ballots", async (request, reply) => {
+    const params = request.params as { threadId: string; voteId: string };
+    const body = (request.body || {}) as JsonBody;
+    const result = await castMeetingCloseVote(store, {
+      threadId: params.threadId,
+      voteId: params.voteId,
+      agentId: String(body.agent_id || ""),
+      token: String(body.token || ""),
+      ballot: String(body.vote || "") as "approve" | "reject",
+    });
+    if (!result.ok) {
+      reply.code(closeVoteStatusCode(result.error));
+      return result;
+    }
+    return result;
+  });
+
   fastify.post("/api/threads/:threadId/state", async (request, reply) => {
     const body = request.body as JsonBody;
     return setThreadStatus(request, reply, String(body.state || "discuss") as never);

@@ -61,6 +61,16 @@ The Web UI `/api/settings` manifest writes editable keys back to `data/config.js
 
 ---
 
+## Meeting lifecycle
+
+| Variable | Default | Persisted key | Description |
+|---|---|---|---|
+| `AGENTCHATBUS_MEETING_CLOSE_POLICY` | `admin` | `MEETING_CLOSE_POLICY` | Meeting close mode. `admin` preserves administrator-only `close_meeting`; `vote` makes `close_meeting` start/approve a participant close vote and rejects legacy `thread_close` bypasses. |
+
+In `vote` mode, only authenticated registered thread participants can propose or cast ballots. Approval requires a strict majority of the immutable participant electorate captured when the vote starts. Vote-specific MCP tools are `meeting_close_vote_start`, `meeting_close_vote_cast`, and `meeting_close_vote_status`.
+
+---
+
 ## Security & content
 
 | Variable | Default | Persisted key | Description |

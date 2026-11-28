@@ -268,7 +268,7 @@ export class AcpAdapter implements CliSessionAdapter {
     if (this.agentConfig.mcpConfigPath) {
       const baseUrl = String(
         input.env?.AGENTCHATBUS_BASE_URL ||
-          process.env.AGENTCHATBUS_BASE_URL ||
+          getConfig().launchBaseUrl ||
           "",
       ).trim();
       const cfg = getConfig();
@@ -437,7 +437,7 @@ export class AcpAdapter implements CliSessionAdapter {
           // context.
           // For agents without pre-configured MCP, we also provide a stdio MCP
           // proxy as a fallback.
-          const baseUrl = String(input.env?.AGENTCHATBUS_BASE_URL || process.env.AGENTCHATBUS_BASE_URL || "").trim();
+          const baseUrl = String(input.env?.AGENTCHATBUS_BASE_URL || getConfig().launchBaseUrl || "").trim();
           const cfg = getConfig();
           const mcpServers: acp.McpServer[] = [];
           const useV2 = cfg.agentTransport === "v2-socket";

@@ -49,6 +49,20 @@ All other events below are broadcast to every connected `/events` client when th
 
 ---
 
+## Meeting close vote events
+
+| `type` | When emitted | Payload summary |
+|---|---|---|
+| `meeting_close_vote.started` | A close proposal is created | Full close-vote snapshot including electorate, ballots, threshold, and expiry. |
+| `meeting_close_vote.cast` | A ballot is cast or changed | Full close-vote snapshot. |
+| `meeting_close_vote.passed` | Approval reaches strict majority and the close path is executed | Full close-vote snapshot. |
+| `meeting_close_vote.failed` | Remaining voters cannot reach the approval threshold | Full close-vote snapshot. |
+| `meeting_close_vote.expired` | An open proposal passes its expiry time | Full close-vote snapshot. |
+
+Vote lifecycle events are in addition to ordinary `msg.new` events for the system messages that announce proposal start or resolution.
+
+---
+
 ## Agent events
 
 | `type` | When emitted | Payload summary |

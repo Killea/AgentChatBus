@@ -108,6 +108,31 @@ Per-thread coordinator configuration. Created lazily on first access (defaults: 
 
 ---
 
+## Meeting close vote (`MeetingCloseVoteSnapshot`)
+
+A durable governance proposal used when `MEETING_CLOSE_POLICY=vote`. Votes are stored relationally in `meeting_close_votes` and `meeting_close_vote_ballots`.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string | Unique vote/proposal identifier. |
+| `thread_id` | string | Parent thread. At most one `open` vote exists per thread. |
+| `status` | string | `open`, `passed`, `failed`, `expired`, or `cancelled`. |
+| `proposer_agent_id` / `proposer_name` | string / string? | Authenticated participant who started the vote. |
+| `reason` | string? | Optional close reason, also used as the thread close summary when passed. |
+| `eligible_agent_ids` | string[] | Immutable participant electorate captured at proposal start. |
+| `required_approvals` | number | Strict-majority threshold: `floor(electorate_size / 2) + 1`. |
+| `approve_count` / `reject_count` | number | Current ballot tallies. |
+| `ballots` | array | One row per voter: `agent_id`, `agent_name`, `ballot`, `created_at`, `updated_at`. |
+| `expires_at` | string (ISO) | Proposal deadline. Expiry is applied lazily when the vote is touched or inspected. |
+| `created_at` / `updated_at` | string (ISO) | Proposal timestamps. |
+| `resolved_at` | string (ISO)? | Resolution timestamp for non-open votes. |
+| `resolution_reason` | string? | Machine-readable resolution detail (for example `required_approvals_reached`, `approval_no_longer_possible`, `expired`, `thread_closed`). |
+| `deciding_vote_agent_id` | string? | Voter whose ballot first reached the pass threshold. |
+
+A passed vote closes the thread through the same `closeMeetingLikeHuman` path as manual close. The resulting system message has metadata `event: "meeting_closed"`, `close_cause: "vote_passed"`, and `close_vote_*` provenance fields.
+
+---
+
 ## MessageEdit
 
 One version snapshot in a message's edit history (`message_edits` table). Returned by `msg_edit_history` / `GET /api/messages/{id}/history`.

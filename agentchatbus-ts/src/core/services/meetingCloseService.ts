@@ -47,6 +47,16 @@ export async function closeMeetingLikeHuman(
       agentId: string;
       name: string;
     };
+    closeCause?: "admin_manual" | "vote_passed";
+    closeVote?: {
+      voteId: string;
+      proposerAgentId: string;
+      proposerName?: string;
+      approveCount: number;
+      requiredApprovals: number;
+      decidingVoteAgentId?: string;
+      decidingVoteAgentName?: string;
+    };
   },
 ): Promise<CloseMeetingResult> {
   const threadId = String(input.threadId || "").trim();
@@ -64,6 +74,24 @@ export async function closeMeetingLikeHuman(
     ? await activeThreadSessionClearer(threadId)
     : [];
 
+  const threadAfterSessionClear = store.getThread(threadId);
+  if (!threadAfterSessionClear) {
+    return {
+      ok: false,
+      error: "THREAD_NOT_FOUND",
+      detail: `Thread '${threadId}' not found`,
+    };
+  }
+  if (!alreadyClosed && String(threadAfterSessionClear.status || "").trim().toLowerCase() === "closed") {
+    return {
+      ok: true,
+      thread_id: threadId,
+      status: "closed",
+      already_closed: true,
+      closed_sessions_count: Array.isArray(clearedSessions) ? clearedSessions.length : 0,
+    };
+  }
+
   const ok = store.closeThread(threadId, input.summary);
   if (!ok) {
     return {
@@ -73,15 +101,28 @@ export async function closeMeetingLikeHuman(
     };
   }
 
-  if (!alreadyClosed && input.closedBy) {
+  if (!alreadyClosed && (input.closedBy || input.closeCause === "vote_passed")) {
+    const closedAt = new Date().toISOString();
+    const closeVote = input.closeCause === "vote_passed" ? input.closeVote : undefined;
+    const content = closeVote
+      ? `This thread was closed by participant vote ${closeVote.voteId} at ${closedAt}. The vote passed with ${closeVote.approveCount}/${closeVote.requiredApprovals} required approvals.`
+      : `This thread was closed by administrator ${input.closedBy?.name || "Unknown"} (${input.closedBy?.agentId || "unknown"}) at ${closedAt}.`;
     store.postSystemMessage(
       threadId,
-      `This thread was closed by administrator ${input.closedBy.name} (${input.closedBy.agentId}) at ${new Date().toISOString()}.`,
+      content,
       JSON.stringify({
         event: "meeting_closed",
-        closed_by_agent_id: input.closedBy.agentId,
-        closed_by_name: input.closedBy.name,
-        closed_at: new Date().toISOString(),
+        close_cause: input.closeCause || "admin_manual",
+        closed_by_agent_id: input.closedBy?.agentId,
+        closed_by_name: input.closedBy?.name,
+        closed_at: closedAt,
+        close_vote_id: input.closeVote?.voteId,
+        close_vote_proposer_agent_id: input.closeVote?.proposerAgentId,
+        close_vote_proposer_name: input.closeVote?.proposerName,
+        close_vote_approve_count: input.closeVote?.approveCount,
+        close_vote_required_approvals: input.closeVote?.requiredApprovals,
+        close_vote_deciding_agent_id: input.closeVote?.decidingVoteAgentId,
+        close_vote_deciding_agent_name: input.closeVote?.decidingVoteAgentName,
       }),
       false,
     );

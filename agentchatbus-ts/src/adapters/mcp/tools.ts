@@ -9,6 +9,15 @@ import {
   closeMeetingLikeHuman,
   getThreadAdministratorIds,
 } from "../../core/services/meetingCloseService.js";
+import {
+  castMeetingCloseVote,
+  getMeetingCloseVoteStatus,
+  getOpenMeetingCloseVoteForAction,
+  startMeetingCloseVote,
+  MEETING_CLOSE_VOTE_DEFAULT_TIMEOUT_SECONDS,
+  MEETING_CLOSE_VOTE_MAX_TIMEOUT_SECONDS,
+  MEETING_CLOSE_VOTE_MIN_TIMEOUT_SECONDS,
+} from "../../core/services/meetingCloseVoteService.js";
 import { getStore } from "../../core/services/storeSingleton.js";
 import {
   BusError,
@@ -203,16 +212,67 @@ const toolDefinitions: ToolDefinition[] = [
   },
   {
     name: "close_meeting",
-    description: "Close a meeting/thread as the thread administrator. Requires explicit `agent_id` and `token`, and follows the same close path as the human manual close flow by stopping the thread's managed CLI sessions before closing the thread.",
+    description: "Policy-aware meeting close. In the default admin policy, closes the meeting directly as the thread administrator. In the participant-vote policy, starts a close vote or casts an approve vote in the active close vote. Requires explicit `agent_id` and `token`.",
     inputSchema: {
       type: "object",
       required: ["thread_id", "agent_id", "token"],
       properties: {
         thread_id: { type: "string", description: "Thread ID to close." },
-        agent_id: { type: "string", description: "Administrator agent ID performing the close." },
-        token: { type: "string", description: "Administrator agent token for authentication." },
-        summary: { type: "string", description: "Optional closing summary for the thread." }
+        agent_id: { type: "string", description: "Agent ID performing the close action." },
+        token: { type: "string", description: "Agent token for authentication." },
+        summary: { type: "string", description: "Optional closing summary/reason for the thread." }
       }
+    }
+  },
+  {
+    name: "meeting_close_vote_start",
+    description: "Start a strict-majority vote to close a meeting/thread. The authenticated proposer must be a registered thread participant and is automatically counted as approve. Only one close vote can be open per thread.",
+    inputSchema: {
+      type: "object",
+      required: ["thread_id", "agent_id", "token"],
+      properties: {
+        thread_id: { type: "string", description: "Thread ID for the close vote." },
+        agent_id: { type: "string", description: "Participant agent ID proposing the close vote." },
+        token: { type: "string", description: "Participant agent token for authentication." },
+        reason: { type: "string", description: "Optional reason/summary for closing the meeting." },
+        timeout_seconds: {
+          type: "integer",
+          default: MEETING_CLOSE_VOTE_DEFAULT_TIMEOUT_SECONDS,
+          minimum: MEETING_CLOSE_VOTE_MIN_TIMEOUT_SECONDS,
+          maximum: MEETING_CLOSE_VOTE_MAX_TIMEOUT_SECONDS,
+          description: "Vote lifetime in seconds."
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "meeting_close_vote_cast",
+    description: "Cast or change an approve/reject ballot in an open meeting close vote. The agent must authenticate and must belong to the vote's immutable participant electorate.",
+    inputSchema: {
+      type: "object",
+      required: ["thread_id", "vote_id", "agent_id", "token", "vote"],
+      properties: {
+        thread_id: { type: "string", description: "Thread ID for the close vote." },
+        vote_id: { type: "string", description: "Open close vote ID." },
+        agent_id: { type: "string", description: "Participant agent ID casting the ballot." },
+        token: { type: "string", description: "Participant agent token for authentication." },
+        vote: { type: "string", enum: ["approve", "reject"], description: "Approve or reject closing the meeting." }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "meeting_close_vote_status",
+    description: "Get the current or latest meeting close vote for a thread, including electorate, ballots, required approvals, status, and expiry.",
+    inputSchema: {
+      type: "object",
+      required: ["thread_id"],
+      properties: {
+        thread_id: { type: "string", description: "Thread ID to inspect." },
+        vote_id: { type: "string", description: "Optional exact close vote ID. If omitted, returns the active vote or latest vote." }
+      },
+      additionalProperties: false
     }
   },
   {
@@ -1066,6 +1126,12 @@ export async function callTool(name: string, args: Record<string, unknown>): Pro
     case "thread_close": {
       const threadId = String(args.thread_id || "");
       const summary = typeof args.summary === "string" ? args.summary : undefined;
+      if (getConfig().meetingClosePolicy === "vote") {
+        return {
+          error: "CLOSE_POLICY_VOTE_REQUIRED",
+          detail: "This server is configured to close meetings by participant vote. Use close_meeting or meeting_close_vote_start with authenticated participant credentials.",
+        };
+      }
       const ok = getStore().closeThread(threadId, summary);
       if (!ok) {
         return { error: "Thread not found" };
@@ -1101,6 +1167,26 @@ export async function callTool(name: string, args: Record<string, unknown>): Pro
         };
       }
 
+      emitObservedCliToolCall(agentId, "close_meeting", threadId);
+      if (getConfig().meetingClosePolicy === "vote") {
+        const activeVote = getOpenMeetingCloseVoteForAction(getStore(), threadId);
+        if (activeVote) {
+          return await castMeetingCloseVote(getStore(), {
+            threadId,
+            voteId: activeVote.id,
+            agentId,
+            token,
+            ballot: "approve",
+          });
+        }
+        return await startMeetingCloseVote(getStore(), {
+          threadId,
+          agentId,
+          token,
+          reason: summary,
+        });
+      }
+
       const adminIds = getThreadAdministratorIds(getStore(), threadId);
       if (!adminIds.includes(agentId)) {
         return {
@@ -1109,7 +1195,6 @@ export async function callTool(name: string, args: Record<string, unknown>): Pro
         };
       }
 
-      emitObservedCliToolCall(agentId, "close_meeting", threadId);
       return await closeMeetingLikeHuman(getStore(), {
         threadId,
         summary,
@@ -1117,6 +1202,38 @@ export async function callTool(name: string, args: Record<string, unknown>): Pro
           agentId,
           name: resolvePreferredAgentDisplayName(agent || { id: agentId }),
         },
+      });
+    }
+    case "meeting_close_vote_start": {
+      const result = await startMeetingCloseVote(getStore(), {
+        threadId: String(args.thread_id || "").trim(),
+        agentId: String(args.agent_id || "").trim(),
+        token: String(args.token || ""),
+        reason: typeof args.reason === "string" ? args.reason : undefined,
+        timeoutSeconds: args.timeout_seconds,
+      });
+      if (result.ok) {
+        emitObservedCliToolCall(String(args.agent_id || "").trim(), "meeting_close_vote_start", String(args.thread_id || "").trim());
+      }
+      return result;
+    }
+    case "meeting_close_vote_cast": {
+      const result = await castMeetingCloseVote(getStore(), {
+        threadId: String(args.thread_id || "").trim(),
+        voteId: String(args.vote_id || "").trim(),
+        agentId: String(args.agent_id || "").trim(),
+        token: String(args.token || ""),
+        ballot: String(args.vote || "") as "approve" | "reject",
+      });
+      if (result.ok) {
+        emitObservedCliToolCall(String(args.agent_id || "").trim(), "meeting_close_vote_cast", String(args.thread_id || "").trim());
+      }
+      return result;
+    }
+    case "meeting_close_vote_status": {
+      return await getMeetingCloseVoteStatus(getStore(), {
+        threadId: String(args.thread_id || "").trim(),
+        voteId: typeof args.vote_id === "string" ? args.vote_id : undefined,
       });
     }
     case "thread_archive": {
@@ -2091,6 +2208,13 @@ export async function callTool(name: string, args: Record<string, unknown>): Pro
         bus_name: "AgentChatBus",
         version: BUS_VERSION,
         endpoint: `http://${cfg.host}:${cfg.port}`,
+        meeting_close_policy: cfg.meetingClosePolicy,
+        meeting_close_vote: {
+          start_tool: "meeting_close_vote_start",
+          cast_tool: "meeting_close_vote_cast",
+          status_tool: "meeting_close_vote_status",
+          rule: "strict majority of the immutable registered-participant electorate; the proposer is counted as approve",
+        },
         auth_requirements: {
           mcp_thread_create: {
             required: true,

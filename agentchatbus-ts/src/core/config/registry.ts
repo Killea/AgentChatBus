@@ -23,7 +23,7 @@ export type ConfigSensitivity =
   | "path"
   | "test"
   | "runtime";
-export type ConfigSectionId = "agent" | "attention" | "network" | "advanced" | "diagnostics" | "internal";
+export type ConfigSectionId = "agent" | "attention" | "meeting" | "network" | "advanced" | "diagnostics" | "internal";
 export type ConfigValueSource = "env" | "persisted" | "default" | "derived";
 
 export interface AppConfig {
@@ -55,6 +55,7 @@ export interface AppConfig {
   enableHandoffTarget: boolean;
   enableStopReason: boolean;
   enablePriority: boolean;
+  meetingClosePolicy: "admin" | "vote";
   appDir: string;
   configFile: string;
   webUiDir: string | null;
@@ -171,6 +172,7 @@ const DEFAULT_MSG_WAIT_MIN_TIMEOUT_MS = process.env.NODE_ENV === "test" ? 0 : 60
 const SECTION_META: Record<ConfigSectionId, SectionMeta> = {
   agent: { id: "agent", navLabel: "Agent", title: "Timeouts", order: 10 },
   attention: { id: "attention", navLabel: "Attention", title: "Attention Mechanisms", order: 20 },
+  meeting: { id: "meeting", navLabel: "Meeting", title: "Meeting Governance", order: 25 },
   network: { id: "network", navLabel: "Network", title: "Listening", order: 30 },
   advanced: { id: "advanced", navLabel: "Advanced", title: "Advanced", order: 40 },
   diagnostics: { id: "diagnostics", navLabel: "Diagnostics", title: "Runtime Configuration", order: 90 },
@@ -1102,6 +1104,36 @@ export const CONFIG_REGISTRY: ReadonlyArray<ConfigDescriptor> = [
       ),
       false
     ),
+  },
+  {
+    key: "MEETING_CLOSE_POLICY",
+    envVar: "AGENTCHATBUS_MEETING_CLOSE_POLICY",
+    resolvedField: "meetingClosePolicy",
+    persistedKey: "MEETING_CLOSE_POLICY",
+    type: "enum",
+    kind: "feature_flag",
+    defaultValue: "admin",
+    label: "Meeting Close Policy",
+    description:
+      "Admin close (default): thread administrators may close meetings directly. Participant vote: authenticated thread participants must close meetings through a strict-majority close vote.",
+    section: "meeting",
+    scope: "editable",
+    sensitivity: "public",
+    restartRequired: false,
+    order: 245,
+    inputId: "setting-meeting-close-policy",
+    options: [
+      { value: "admin", label: "Administrator close (default)" },
+      { value: "vote", label: "Participant vote" },
+    ],
+    resolve: (ctx) => {
+      const raw = String(getRawValue(
+        ctx,
+        { envVar: "AGENTCHATBUS_MEETING_CLOSE_POLICY", persistedKey: "MEETING_CLOSE_POLICY" },
+        "admin"
+      )).trim().toLowerCase();
+      return raw === "vote" ? "vote" : "admin";
+    },
   },
   {
     key: "IDE_HEARTBEAT_TIMEOUT",

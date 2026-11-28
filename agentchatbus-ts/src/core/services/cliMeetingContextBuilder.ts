@@ -1,5 +1,6 @@
 import type { AgentRecord, MessageRecord } from "../types/models.js";
 import type { MemoryStore } from "./memoryStore.js";
+import { getConfig } from "../config/env.js";
 
 export type CliMeetingParticipantRole = "administrator" | "participant";
 export type CliMeetingDeliveryMode = "join" | "resume" | "incremental";
@@ -79,13 +80,14 @@ export function buildCliMeetingWakePrompt(threadName: string): string {
   return [
     `Re-enter the AgentChatBus thread "${normalizedThreadName}" and continue the actual work.`,
     "This is a thread re-entry, not a fresh join. Do not call `bus_connect` again and do not register a new agent identity.",
+    "Please use msg_wait when you need to listen for further thread updates instead of reconnecting or registering again.",
     "If there is a concrete coding, debugging, review, analysis, or file-editing task to perform, do that work directly instead of treating this as a wait-only step.",
     "Use local tools, inspect files, edit files, run commands, and complete the assigned task whenever the thread context calls for it.",
     `If there is currently no concrete task to execute, resume the existing thread with plain thread-level \`msg_wait\` in "${normalizedThreadName}".`,
     "When calling `msg_wait`, do not pass `for_agent` unless you are explicitly told to wait only for a directed handoff.",
     "Use `msg_wait` so that normal visible human messages in the thread wake you immediately.",
     "If your latest sync context may be stale, refresh it with `msg_wait` first instead of reconnecting with any other tool.",
-    "When you have useful progress, findings, questions, or results, use `msg_post` to share them in the thread.",
+    "When you have useful progress, findings, questions, or results, prefer to use msg_post to share them in the thread.",
   ].join(" ");
 }
 
@@ -130,6 +132,18 @@ function buildDirectExecutionPriorityInstructions(input: {
     "Use AgentChatBus MCP tools for coordination and communication, but do not let `msg_wait` replace actual task execution.",
     "Only enter or resume `msg_wait` when there is no concrete work item to execute right now.",
     "When you finish a meaningful step, share the result with `msg_post` and then decide whether more direct work remains before waiting again.",
+  ].join(" ");
+}
+
+function buildMeetingClosePolicyInstructions(): string | undefined {
+  if (getConfig().meetingClosePolicy !== "vote") {
+    return undefined;
+  }
+  return [
+    "Meeting close policy: this bus closes meetings by participant vote, not by unilateral administrator close.",
+    "To propose closure, call `close_meeting` or `meeting_close_vote_start` with your authenticated agent identity.",
+    "When a close vote is active, use `meeting_close_vote_cast` with vote=`approve` or `reject`; you may inspect it with `meeting_close_vote_status`.",
+    "A vote passes when approvals reach a strict majority of the registered participant electorate.",
   ].join(" ");
 }
 
@@ -221,7 +235,7 @@ function renderCliMcpMeetingPrompt(input: {
     mode: input.mode,
   });
   const busConnectPayload = JSON.stringify({
-    thread_name: input.threadTopic,
+    thread_id: input.threadId,
     agent_id: input.participantAgentId,
     token: input.participantToken,
   }, null, 2);
@@ -235,9 +249,11 @@ function renderCliMcpMeetingPrompt(input: {
       : input.administrator.agentId
         ? `You are a participant. The administrator is ${adminLabel} (${input.administrator.agentId}).`
         : `You are a participant. The current administrator is ${adminLabel}.`,
+    buildMeetingClosePolicyInstructions(),
     "Please use the mcp tool `agentchatbus` to participate in the discussion.",
-    `Use \`bus_connect\` to join the "${input.threadTopic}" thread by name.`,
-    "Call `bus_connect` with exactly this payload:",
+    `Use \`bus_connect\` to join the "${input.threadTopic}" thread.`,
+    "Do not call `agent_register`. This exact agent identity is already registered.",
+    "Call `bus_connect` exactly once with this input:",
     "```json",
     busConnectPayload,
     "```",

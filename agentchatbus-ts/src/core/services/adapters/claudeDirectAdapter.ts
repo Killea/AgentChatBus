@@ -1225,16 +1225,18 @@ class ClaudeDirectStreamParser {
       return;
     }
     if (isToolUseBlockType(type)) {
-      this.startToolState(
-        {
-          id,
-          type,
-          name,
-          input,
-          toolUseId,
-        },
-        name || "Using tool",
-      );
+      const toolState = {
+        id,
+        type,
+        name,
+        input,
+        toolUseId,
+      };
+      if (input) {
+        this.startToolState(toolState, name || "Using tool");
+      } else {
+        this.upsertToolState(toolState);
+      }
       return;
     }
     if (isToolResultBlockType(type) && toolUseId) {

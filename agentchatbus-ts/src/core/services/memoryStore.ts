@@ -6,6 +6,9 @@ import type {
   AgentRecord,
   HumanOnlyMessageRecord,
   IdeSessionState,
+  MeetingCloseVoteBallot,
+  MeetingCloseVoteMutationResult,
+  MeetingCloseVoteSnapshot,
   MessageRecord,
   SyncContext,
   ThreadRecord,
@@ -693,6 +696,8 @@ export class MemoryStore {
       DELETE FROM message_edits;
       DELETE FROM reactions;
       DELETE FROM thread_tags;
+      DELETE FROM meeting_close_vote_ballots;
+      DELETE FROM meeting_close_votes;
       DELETE FROM msg_wait_refresh_requests;
       DELETE FROM thread_wait_states;
       DELETE FROM templates;
@@ -869,6 +874,10 @@ export class MemoryStore {
     }
     this.threads.set(threadId, thread);
     thread.status = status as ThreadStatus;
+    const now = new Date().toISOString();
+    if (thread.status === "closed" || thread.status === "archived") {
+      this.cancelOpenMeetingCloseVotes(threadId, `thread_${thread.status}`, now);
+    }
     this.appendLog(`thread state updated: ${threadId} ${status}`);
     eventBus.emit({ type: "thread.state", payload: thread });
     this.upsertThread(thread);
@@ -933,11 +942,322 @@ export class MemoryStore {
     thread.summary = summary;
     thread.updated_at = now;
     this.threads.set(threadId, thread);
+    this.cancelOpenMeetingCloseVotes(threadId, "thread_closed", now);
     this.appendLog(`thread closed: ${threadId}`);
     eventBus.emit({ type: "thread.closed", payload: { thread_id: threadId, summary } });
     this.upsertThread(thread);
     this.persistState();
     return true;
+  }
+
+  private cancelOpenMeetingCloseVotes(threadId: string, reason: string, resolvedAt: string): void {
+    this.persistenceDb.prepare(
+      `
+        UPDATE meeting_close_votes
+        SET status = 'cancelled', resolved_at = ?, resolution_reason = ?
+        WHERE thread_id = ? AND status = 'open'
+      `
+    ).run(resolvedAt, reason, threadId);
+  }
+
+  private parseMeetingCloseVoteEligibleAgents(raw: unknown): string[] {
+    try {
+      const parsed = JSON.parse(String(raw || "[]")) as unknown;
+      if (!Array.isArray(parsed)) {
+        return [];
+      }
+      return Array.from(new Set(parsed.map((value) => String(value || "").trim()).filter(Boolean)));
+    } catch {
+      return [];
+    }
+  }
+
+  private buildMeetingCloseVoteSnapshot(row: Record<string, unknown>): MeetingCloseVoteSnapshot {
+    const voteId = String(row.id);
+    const eligibleAgentIds = this.parseMeetingCloseVoteEligibleAgents(row.eligible_agent_ids);
+    const ballotRows = this.persistenceDb.prepare(
+      `
+        SELECT vote_id, agent_id, ballot, created_at, updated_at
+        FROM meeting_close_vote_ballots
+        WHERE vote_id = ?
+        ORDER BY updated_at ASC, created_at ASC
+      `
+    ).all(voteId) as Array<Record<string, unknown>>;
+
+    const agentLabel = (agentId: string): string => {
+      const agent = this.getAgent(agentId);
+      return resolvePreferredAgentDisplayName(agent || { id: agentId });
+    };
+    const ballots = ballotRows.map((ballotRow) => {
+      const agentId = String(ballotRow.agent_id);
+      return {
+        vote_id: voteId,
+        agent_id: agentId,
+        agent_name: agentLabel(agentId),
+        ballot: String(ballotRow.ballot) as MeetingCloseVoteBallot,
+        created_at: String(ballotRow.created_at),
+        updated_at: String(ballotRow.updated_at),
+      };
+    });
+    const approveCount = ballots.filter((ballot) => ballot.ballot === "approve").length;
+    const rejectCount = ballots.filter((ballot) => ballot.ballot === "reject").length;
+    const votedAgentIds = new Set(ballots.map((ballot) => ballot.agent_id));
+
+    return {
+      id: voteId,
+      thread_id: String(row.thread_id),
+      proposer_agent_id: String(row.proposer_agent_id),
+      proposer_name: row.proposer_name ? String(row.proposer_name) : undefined,
+      reason: row.reason ? String(row.reason) : undefined,
+      status: String(row.status) as MeetingCloseVoteSnapshot["status"],
+      eligible_agent_ids: eligibleAgentIds,
+      eligible_voters: eligibleAgentIds.map((agentId) => {
+        const agent = this.getAgent(agentId);
+        return {
+          agent_id: agentId,
+          agent_name: agentLabel(agentId),
+          emoji: agent?.emoji,
+        };
+      }),
+      required_approvals: Number(row.required_approvals),
+      approve_count: approveCount,
+      reject_count: rejectCount,
+      remaining_voter_ids: eligibleAgentIds.filter((agentId) => !votedAgentIds.has(agentId)),
+      ballots,
+      created_at: String(row.created_at),
+      expires_at: String(row.expires_at),
+      resolved_at: row.resolved_at ? String(row.resolved_at) : undefined,
+      resolution_reason: row.resolution_reason ? String(row.resolution_reason) : undefined,
+      deciding_vote_agent_id: row.deciding_vote_agent_id ? String(row.deciding_vote_agent_id) : undefined,
+    };
+  }
+
+  private getMeetingCloseVoteRow(voteId: string): Record<string, unknown> | undefined {
+    return this.persistenceDb.prepare(
+      `
+        SELECT id, thread_id, proposer_agent_id, proposer_name, reason, status,
+               eligible_agent_ids, required_approvals, created_at, expires_at,
+               resolved_at, resolution_reason, deciding_vote_agent_id
+        FROM meeting_close_votes
+        WHERE id = ?
+      `
+    ).get(voteId) as Record<string, unknown> | undefined;
+  }
+
+  refreshMeetingCloseVote(voteId: string): MeetingCloseVoteMutationResult | undefined {
+    const row = this.getMeetingCloseVoteRow(voteId);
+    if (!row) {
+      return undefined;
+    }
+
+    let transition: MeetingCloseVoteMutationResult["transition"];
+    if (String(row.status) === "open") {
+      const eligibleCount = this.parseMeetingCloseVoteEligibleAgents(row.eligible_agent_ids).length;
+      const requiredApprovals = Number(row.required_approvals);
+      const tally = this.persistenceDb.prepare(
+        `
+          SELECT ballot, COUNT(*) AS count
+          FROM meeting_close_vote_ballots
+          WHERE vote_id = ?
+          GROUP BY ballot
+        `
+      ).all(voteId) as Array<{ ballot: string; count: number }>;
+      const approveCount = tally.find((entry) => entry.ballot === "approve")?.count || 0;
+      const rejectCount = tally.find((entry) => entry.ballot === "reject")?.count || 0;
+
+      let nextStatus: "passed" | "failed" | "expired" | undefined;
+      let resolutionReason: string | undefined;
+      if (approveCount >= requiredApprovals) {
+        nextStatus = "passed";
+        resolutionReason = "required_approvals_reached";
+      } else if (rejectCount > eligibleCount - requiredApprovals) {
+        nextStatus = "failed";
+        resolutionReason = "approval_no_longer_possible";
+      } else if (Date.now() >= Date.parse(String(row.expires_at))) {
+        nextStatus = "expired";
+        resolutionReason = "expired";
+      }
+
+      if (nextStatus) {
+        const resolvedAt = new Date().toISOString();
+        const decidingVote = nextStatus === "passed"
+          ? this.persistenceDb.prepare(
+              `
+                SELECT agent_id
+                FROM meeting_close_vote_ballots
+                WHERE vote_id = ? AND ballot = 'approve'
+                ORDER BY updated_at DESC, created_at DESC
+                LIMIT 1
+              `
+            ).get(voteId) as { agent_id?: string } | undefined
+          : undefined;
+        this.persistenceDb.prepare(
+          `
+            UPDATE meeting_close_votes
+            SET status = ?, resolved_at = ?, resolution_reason = ?, deciding_vote_agent_id = ?
+            WHERE id = ? AND status = 'open'
+          `
+        ).run(nextStatus, resolvedAt, resolutionReason || nextStatus, decidingVote?.agent_id || null, voteId);
+        row.status = nextStatus;
+        row.resolved_at = resolvedAt;
+        row.resolution_reason = resolutionReason;
+        row.deciding_vote_agent_id = decidingVote?.agent_id || null;
+        transition = { from: "open", to: nextStatus };
+      }
+    }
+
+    return {
+      vote: this.buildMeetingCloseVoteSnapshot(row),
+      transition,
+    };
+  }
+
+  getMeetingCloseVote(voteId: string): MeetingCloseVoteSnapshot | undefined {
+    return this.refreshMeetingCloseVote(voteId)?.vote;
+  }
+
+  refreshActiveMeetingCloseVote(threadId: string): MeetingCloseVoteMutationResult | undefined {
+    const row = this.persistenceDb.prepare(
+      `
+        SELECT id
+        FROM meeting_close_votes
+        WHERE thread_id = ? AND status = 'open'
+        ORDER BY created_at DESC
+        LIMIT 1
+      `
+    ).get(threadId) as { id?: string } | undefined;
+    if (!row?.id) {
+      return undefined;
+    }
+    const refreshed = this.refreshMeetingCloseVote(String(row.id));
+    if (!refreshed) {
+      return undefined;
+    }
+    return refreshed.vote.status === "open" || refreshed.transition ? refreshed : undefined;
+  }
+
+  getActiveMeetingCloseVote(threadId: string): MeetingCloseVoteSnapshot | undefined {
+    const refreshed = this.refreshActiveMeetingCloseVote(threadId);
+    return refreshed?.vote.status === "open" ? refreshed.vote : undefined;
+  }
+
+  refreshLatestMeetingCloseVote(threadId: string): MeetingCloseVoteMutationResult | undefined {
+    const row = this.persistenceDb.prepare(
+      `
+        SELECT id
+        FROM meeting_close_votes
+        WHERE thread_id = ?
+        ORDER BY created_at DESC
+        LIMIT 1
+      `
+    ).get(threadId) as { id?: string } | undefined;
+    return row?.id ? this.refreshMeetingCloseVote(String(row.id)) : undefined;
+  }
+
+  getLatestMeetingCloseVote(threadId: string): MeetingCloseVoteSnapshot | undefined {
+    return this.refreshLatestMeetingCloseVote(threadId)?.vote;
+  }
+
+  startMeetingCloseVote(input: {
+    threadId: string;
+    proposerAgentId: string;
+    proposerName?: string;
+    reason?: string;
+    eligibleAgentIds: string[];
+    timeoutSeconds: number;
+  }): { created: boolean; result: MeetingCloseVoteMutationResult } {
+    const activeVote = this.getActiveMeetingCloseVote(input.threadId);
+    if (activeVote) {
+      return {
+        created: false,
+        result: { vote: activeVote },
+      };
+    }
+
+    const eligibleAgentIds = Array.from(
+      new Set(input.eligibleAgentIds.map((agentId) => String(agentId || "").trim()).filter(Boolean))
+    );
+    if (!eligibleAgentIds.includes(input.proposerAgentId)) {
+      throw new Error("MEETING_CLOSE_VOTE_PROPOSER_NOT_ELIGIBLE");
+    }
+
+    const now = new Date();
+    const createdAt = now.toISOString();
+    const expiresAt = new Date(now.getTime() + Math.max(1, input.timeoutSeconds) * 1000).toISOString();
+    const voteId = randomUUID();
+    const requiredApprovals = Math.floor(eligibleAgentIds.length / 2) + 1;
+
+    this.persistenceDb.exec("BEGIN IMMEDIATE");
+    try {
+      this.persistenceDb.prepare(
+        `
+          INSERT INTO meeting_close_votes (
+            id, thread_id, proposer_agent_id, proposer_name, reason, status,
+            eligible_agent_ids, required_approvals, created_at, expires_at
+          ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)
+        `
+      ).run(
+        voteId,
+        input.threadId,
+        input.proposerAgentId,
+        input.proposerName || null,
+        input.reason || null,
+        JSON.stringify(eligibleAgentIds),
+        requiredApprovals,
+        createdAt,
+        expiresAt,
+      );
+      this.persistenceDb.prepare(
+        `
+          INSERT INTO meeting_close_vote_ballots (vote_id, agent_id, ballot, created_at, updated_at)
+          VALUES (?, ?, 'approve', ?, ?)
+        `
+      ).run(voteId, input.proposerAgentId, createdAt, createdAt);
+      this.persistenceDb.exec("COMMIT");
+    } catch (error) {
+      this.persistenceDb.exec("ROLLBACK");
+      throw error;
+    }
+
+    const result = this.refreshMeetingCloseVote(voteId);
+    if (!result) {
+      throw new Error("MEETING_CLOSE_VOTE_NOT_FOUND");
+    }
+    return { created: true, result };
+  }
+
+  castMeetingCloseVoteBallot(input: {
+    voteId: string;
+    agentId: string;
+    ballot: MeetingCloseVoteBallot;
+  }): MeetingCloseVoteMutationResult {
+    const current = this.refreshMeetingCloseVote(input.voteId);
+    if (!current) {
+      throw new Error("MEETING_CLOSE_VOTE_NOT_FOUND");
+    }
+    if (current.vote.status !== "open") {
+      throw new Error("MEETING_CLOSE_VOTE_NOT_OPEN");
+    }
+    if (!current.vote.eligible_agent_ids.includes(input.agentId)) {
+      throw new Error("MEETING_CLOSE_VOTE_VOTER_NOT_ELIGIBLE");
+    }
+
+    const now = new Date().toISOString();
+    this.persistenceDb.prepare(
+      `
+        INSERT INTO meeting_close_vote_ballots (vote_id, agent_id, ballot, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(vote_id, agent_id) DO UPDATE SET
+          ballot = excluded.ballot,
+          updated_at = excluded.updated_at
+      `
+    ).run(input.voteId, input.agentId, input.ballot, now, now);
+
+    const refreshed = this.refreshMeetingCloseVote(input.voteId);
+    if (!refreshed) {
+      throw new Error("MEETING_CLOSE_VOTE_NOT_FOUND");
+    }
+    return refreshed;
   }
 
   /**
@@ -975,6 +1295,7 @@ export class MemoryStore {
       this.persistenceDb.prepare(
         "UPDATE threads SET status = 'closed', closed_at = ? WHERE id = ?"
       ).run(nowIso, threadId);
+      this.cancelOpenMeetingCloseVotes(threadId, "thread_closed", nowIso);
 
       // Update in-memory cache
       const thread = this.threads.get(threadId);
@@ -1457,6 +1778,9 @@ export class MemoryStore {
     this.threads.set(threadId, thread);
     thread.status = status;
     thread.updated_at = new Date().toISOString();
+    if (status === "closed" || status === "archived") {
+      this.cancelOpenMeetingCloseVotes(threadId, `thread_${status}`, thread.updated_at);
+    }
     this.appendLog(`thread state updated: ${threadId} ${status}`);
     eventBus.emit({ type: "thread.state", payload: thread });
     this.upsertThread(thread);
@@ -1500,6 +1824,8 @@ export class MemoryStore {
       this.persistenceDb.prepare("DELETE FROM msg_wait_refresh_requests WHERE thread_id = ?").run(threadId);
       this.persistenceDb.prepare("DELETE FROM thread_settings WHERE thread_id = ?").run(threadId);
       this.persistenceDb.prepare("DELETE FROM thread_wait_states WHERE thread_id = ?").run(threadId);
+      this.persistenceDb.prepare("DELETE FROM meeting_close_vote_ballots WHERE vote_id IN (SELECT id FROM meeting_close_votes WHERE thread_id = ?)").run(threadId);
+      this.persistenceDb.prepare("DELETE FROM meeting_close_votes WHERE thread_id = ?").run(threadId);
       this.persistState();
     }
     return deleted;
@@ -4696,6 +5022,32 @@ export class MemoryStore {
       );
       CREATE INDEX IF NOT EXISTS idx_thread_tags_tag ON thread_tags(tag);
       CREATE INDEX IF NOT EXISTS idx_thread_tags_thread ON thread_tags(thread_id);
+      CREATE TABLE IF NOT EXISTS meeting_close_votes (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        proposer_agent_id TEXT NOT NULL,
+        proposer_name TEXT,
+        reason TEXT,
+        status TEXT NOT NULL,
+        eligible_agent_ids TEXT NOT NULL,
+        required_approvals INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        resolved_at TEXT,
+        resolution_reason TEXT,
+        deciding_vote_agent_id TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_meeting_close_votes_thread ON meeting_close_votes(thread_id, status, created_at);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_meeting_close_votes_one_open_per_thread ON meeting_close_votes(thread_id) WHERE status = 'open';
+      CREATE TABLE IF NOT EXISTS meeting_close_vote_ballots (
+        vote_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        ballot TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (vote_id, agent_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_meeting_close_vote_ballots_vote ON meeting_close_vote_ballots(vote_id);
       CREATE TABLE IF NOT EXISTS templates (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,

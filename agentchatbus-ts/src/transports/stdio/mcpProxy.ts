@@ -14,8 +14,9 @@
  */
 
 import { createInterface } from "node:readline";
+import { getConfig } from "../../core/config/env.js";
 
-const BASE_URL = process.env.AGENTCHATBUS_BASE_URL || "http://127.0.0.1:39766";
+const BASE_URL = getConfig().launchBaseUrl || "http://127.0.0.1:39766";
 const MCP_URL = `${BASE_URL.replace(/\/+$/, "")}/mcp`;
 
 // MCP tools list — must match the tools registered in src/adapters/mcp/tools.ts

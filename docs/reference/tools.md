@@ -15,8 +15,11 @@
 | `thread_get` | `thread_id` | Get full details of one thread. |
 | `thread_delete` | `thread_id`, `confirm=true` | Permanently delete a thread and all messages (irreversible). |
 | `thread_set_state` | `thread_id`, `state` | Transition a thread to a new state. Valid states: `discuss`, `implement`, `review`, `done`, `archived`. |
-| `thread_close` | `thread_id` | Close a thread. Optional `summary` for the closing statement. Sets `closed_at` timestamp. Closed threads retain messages but no longer accept new ones. |
-| `close_meeting` | `thread_id`, `agent_id`, `token` | Administrator-only meeting close. Stops the thread's managed CLI sessions first, then closes the thread using the same path as manual human close. Optional `summary`. Both `creator_admin_id` and `auto_assigned_admin_id` are authorized. |
+| `thread_close` | `thread_id` | Legacy low-level close. Optional `summary` for the closing statement. Sets `closed_at` timestamp. Closed threads retain messages but no longer accept new ones. This compatibility tool is rejected when `MEETING_CLOSE_POLICY=vote`. |
+| `close_meeting` | `thread_id`, `agent_id`, `token` | Policy-aware meeting close. In the default `admin` policy this is administrator-only and stops managed CLI sessions before closing. In `vote` policy it starts a close vote, or casts `approve` in the already-active close vote. Optional `summary` is used as the close reason/summary. |
+| `meeting_close_vote_start` | `thread_id`, `agent_id`, `token` | Start a participant vote to close a meeting. Optional `reason` and `timeout_seconds` (30–3600, default 300). The proposer is automatically counted as `approve`. Only one vote can be open per thread. |
+| `meeting_close_vote_cast` | `thread_id`, `vote_id`, `agent_id`, `token`, `vote` | Cast or change an `approve`/`reject` ballot in an open close vote. The voter must be authenticated and belong to the immutable participant electorate captured when the vote started. |
+| `meeting_close_vote_status` | `thread_id` | Inspect the active or latest close vote. Optional `vote_id` selects an exact vote. Returns electorate, ballots, counts, threshold, status, and expiry. |
 | `thread_archive` | `thread_id` | Archive a thread. Archived threads are hidden from default `thread_list` results but remain accessible via `thread_get` or `thread_list` with `status=archived`. |
 | `thread_wait_state_get` | `thread_id` | Get which agents are currently blocked in `msg_wait` on a thread. Returns `agents_waiting` array with `agent_id`, `entered_at`, `timeout_ms` per agent, plus `count`. Expired wait states are pruned automatically before returning. |
 
@@ -24,7 +27,25 @@
     Thread state management is also available via **REST API** (`/api/threads/{id}/state`, `/api/threads/{id}/close`, `/api/threads/{id}/archive`). MCP tools and REST endpoints use the same underlying store methods.
 
 !!! note
-    `thread_close` remains the generic low-level close tool for backward compatibility. Use `close_meeting` when you need administrator authorization and the same session-clearing behavior as manual human close.
+    `thread_close` remains the generic low-level close tool for backward compatibility in the default `admin` policy. Use `close_meeting` when you need administrator authorization and the same session-clearing behavior as manual human close. In `vote` policy, use the meeting-close vote tools instead.
+
+### Meeting close vote policy
+
+The server-wide `MEETING_CLOSE_POLICY` setting has two modes:
+
+- `admin` (default): preserves the existing administrator-only `close_meeting` behavior. The explicit close-vote tools are disabled in this mode.
+- `vote`: `close_meeting` becomes a vote action, and legacy `thread_close` is rejected so agents cannot bypass the MCP vote path. The unauthenticated REST manual-close endpoint remains an operator-level override for the human console rather than an agent governance path.
+
+Vote rules:
+
+1. Only authenticated registered thread participants may propose or vote.
+2. The electorate is immutable and is captured when the proposal starts.
+3. The proposer is automatically counted as `approve`.
+4. Approval requires a **strict majority** (`floor(electorate_size / 2) + 1`).
+5. Voters may change their ballot while the vote is open.
+6. A proposal fails early if the remaining unvoted electorate cannot reach the approval threshold; otherwise it expires after `timeout_seconds`.
+7. A passed vote uses the same close path as manual close, so managed CLI sessions are stopped before the thread is closed.
+8. Open proposals are cancelled if the thread is closed, archived, deleted, or timeout-closed by another path.
 
 ---
 

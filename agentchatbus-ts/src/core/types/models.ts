@@ -1,5 +1,48 @@
 export type ThreadStatus = "discuss" | "implement" | "review" | "done" | "closed" | "archived";
 
+export type MeetingCloseVoteStatus = "open" | "passed" | "failed" | "expired" | "cancelled";
+export type MeetingCloseVoteBallot = "approve" | "reject";
+
+export interface MeetingCloseVoteBallotRecord {
+  vote_id: string;
+  agent_id: string;
+  agent_name?: string;
+  ballot: MeetingCloseVoteBallot;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MeetingCloseVoteSnapshot {
+  id: string;
+  thread_id: string;
+  proposer_agent_id: string;
+  proposer_name?: string;
+  reason?: string;
+  status: MeetingCloseVoteStatus;
+  eligible_agent_ids: string[];
+  eligible_voters: Array<{ agent_id: string; agent_name?: string; emoji?: string }>;
+  required_approvals: number;
+  approve_count: number;
+  reject_count: number;
+  remaining_voter_ids: string[];
+  ballots: MeetingCloseVoteBallotRecord[];
+  created_at: string;
+  expires_at: string;
+  resolved_at?: string;
+  resolution_reason?: string;
+  deciding_vote_agent_id?: string;
+}
+
+export interface MeetingCloseVoteResolutionTransition {
+  from: "open";
+  to: "passed" | "failed" | "expired";
+}
+
+export interface MeetingCloseVoteMutationResult {
+  vote: MeetingCloseVoteSnapshot;
+  transition?: MeetingCloseVoteResolutionTransition;
+}
+
 export interface AgentRecord {
   id: string;
   name: string;
