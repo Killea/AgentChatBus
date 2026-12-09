@@ -14,6 +14,7 @@ import { SettingsProvider } from './providers/settingsProvider';
 import { StatusPanel } from './views/statusPanel';
 import { SettingsPanel } from './views/settingsPanel';
 import { formatLmError, getBrowserOpenUrl, isLocalServerUrlWithContext } from './logic/serverUrl';
+import { buildFullLogWebviewHtml } from './logic/mcpLogs';
 
 let apiClient: AgentChatBusApiClient | undefined;
 let mcpLogProvider: McpLogProvider | undefined;
@@ -225,8 +226,22 @@ export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand('agentchatbus.retrySetup', () => {
             console.log('[AgentChatBus] Retry command triggered.');
+            serverManager.prepareForSetupRetry();
             setupProvider.reset();
             runSetup();
+        }),
+        vscode.commands.registerCommand('agentchatbus.openFullLog', () => {
+            const logs = mcpLogProvider?.getLogs() || [];
+            const panel = vscode.window.createWebviewPanel(
+                'agentchatbusLogs',
+                'AgentChatBus Full Logs',
+                vscode.ViewColumn.One,
+                {}
+            );
+            panel.webview.html = buildFullLogWebviewHtml(logs);
+        }),
+        vscode.commands.registerCommand('agentchatbus.serverSettings', () => {
+            SettingsPanel.createOrShow();
         })
     );
 
@@ -332,16 +347,6 @@ function initializeMainViews(context: vscode.ExtensionContext, serverManager: Bu
         vscode.commands.registerCommand('agentchatbus.restartManagedDevServicePending', () => {
             vscode.window.showInformationMessage(serverManager.getRestartActionMessages().pendingMessage);
         }),
-        vscode.commands.registerCommand('agentchatbus.openFullLog', () => {
-            const logs = mcpLogProvider?.getLogs() || [];
-            const panel = vscode.window.createWebviewPanel(
-                'agentchatbusLogs',
-                'AgentChatBus Full Logs',
-                vscode.ViewColumn.One,
-                {}
-            );
-            panel.webview.html = `<html><body><pre style="padding: 10px; font-family: monospace;">${logs.join('\n')}</pre></body></html>`;
-        }),
         vscode.commands.registerCommand('agentchatbus.openWebConsole', () => {
             const config = vscode.workspace.getConfiguration('agentchatbus');
             const url = config.get<string>('serverUrl', 'http://127.0.0.1:39765');
@@ -365,9 +370,6 @@ function initializeMainViews(context: vscode.ExtensionContext, serverManager: Bu
             }
             const browserUrl = getBrowserOpenUrl(url, lanIps.length > 0 ? lanIps : undefined);
             vscode.env.openExternal(vscode.Uri.parse(browserUrl));
-        }),
-        vscode.commands.registerCommand('agentchatbus.serverSettings', () => {
-            SettingsPanel.createOrShow();
         }),
         vscode.commands.registerCommand('agentchatbus.filterThreads', async () => {
             const statuses = ['discuss', 'implement', 'review', 'done', 'closed', 'archived'];

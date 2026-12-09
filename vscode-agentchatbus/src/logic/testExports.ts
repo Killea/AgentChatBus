@@ -53,6 +53,7 @@ export {
 } from './busServerManager';
 export {
     appendLogLines,
+    buildFullLogWebviewHtml,
     getMcpLogPresentation,
     getMcpLogRows,
 } from './mcpLogs';

@@ -246,6 +246,21 @@
     "menus": {
       "view/title": [
         {
+          "command": "agentchatbus.retrySetup",
+          "when": "view == agentchatbus.setup",
+          "group": "navigation@1"
+        },
+        {
+          "command": "agentchatbus.openFullLog",
+          "when": "view == agentchatbus.setup",
+          "group": "navigation@2"
+        },
+        {
+          "command": "agentchatbus.serverSettings",
+          "when": "view == agentchatbus.setup",
+          "group": "navigation@3"
+        },
+        {
           "command": "agentchatbus.refreshThreads",
           "when": "view == agentchatbus.threads",
           "group": "navigation@1"

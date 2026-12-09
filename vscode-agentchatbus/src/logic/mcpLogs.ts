@@ -92,3 +92,8 @@ export function getMcpLogPresentation(
 
     return {};
 }
+
+export function buildFullLogWebviewHtml(logs: string[]): string {
+    const body = logs.length > 0 ? logs.join('\n') : 'No log lines captured yet.';
+    return `<html><body><pre style="padding: 10px; font-family: monospace;">${body}</pre></body></html>`;
+}
