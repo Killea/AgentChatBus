@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 
 const {
   appendLogLines,
+  buildFullLogWebviewHtml,
   getMcpLogPresentation,
   getMcpLogRows,
 } = require('../out/logic/testExports');
@@ -37,6 +38,17 @@ test('appendLogLines splits CRLF input, drops blanks, and keeps only the newest 
   assert.equal(appended[0], 'old-2');
   assert.equal(appended[498], 'alpha');
   assert.equal(appended[499], 'beta');
+});
+
+test('buildFullLogWebviewHtml includes captured lines and an empty-state placeholder', () => {
+  assert.match(
+    buildFullLogWebviewHtml(['alpha', 'beta']),
+    /<pre[^>]*>alpha\nbeta<\/pre>/,
+  );
+  assert.match(
+    buildFullLogWebviewHtml([]),
+    /No log lines captured yet\./,
+  );
 });
 
 test('getMcpLogPresentation keeps error, warning, startup, and neutral line classification stable', () => {

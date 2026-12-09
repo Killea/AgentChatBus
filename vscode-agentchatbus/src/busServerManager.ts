@@ -232,6 +232,10 @@ export class BusServerManager {
         return this.ensureServerRunningSingleFlight();
     }
 
+    prepareForSetupRetry(): void {
+        this.setServerStopping(false);
+    }
+
     private async ensureServerRunningInternal(): Promise<boolean> {
         const workspaceDevContext = this.getWorkspaceDevContext();
         if (workspaceDevContext) {
@@ -1298,7 +1302,7 @@ export class BusServerManager {
                 const exitDetail = signal
                     ? `signal ${signal}`
                     : `code ${code ?? 'unknown'}`;
-                this.log(`Server exited (${exitDetail}). Check "MCP Server Logs" for startup details.`, 'warning');
+                this.log(`Server exited (${exitDetail}). Use "Open Full Logs" on the Setup view toolbar for startup details.`, 'warning');
                 this.serverProcess = null;
                 this.setServerReady(false);
                 void vscode.commands.executeCommand('setContext', 'agentchatbus:mcpServerActive', false);
@@ -1348,7 +1352,7 @@ export class BusServerManager {
                 retries--;
             }
 
-            this.log('Server failed to respond to health checks. Review the MCP Server Logs panel for startup stderr/stdout.', 'error');
+            this.log('Server failed to respond to health checks. Use "Open Full Logs" on the Setup view toolbar for startup stderr/stdout.', 'error');
             return false;
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
